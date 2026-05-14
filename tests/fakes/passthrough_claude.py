@@ -7,9 +7,9 @@ import sys
 
 
 def main() -> int:
-    stdin = sys.stdin.read()
     if "exit-seven" in sys.argv:
         return 7
+    stdin = "" if sys.stdin.isatty() else sys.stdin.read()
 
     sys.stdout.write(
         json.dumps(

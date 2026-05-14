@@ -74,6 +74,14 @@ claude() {
 
 Adjust `CLAUDE_WRAP_REAL_CLAUDE_BIN` to the path of your real `claude` binary (e.g. `$(which claude)` before the function shadowed it, or wherever your package manager installed it). After reloading the shell, `claude -p "hi"` runs through the wrapper, and `claude mcp list` etc. transparently passthrough.
 
+Verify the wrapper is active by running:
+
+```sh
+claude --wrap-verbose -p hello
+```
+
+`--wrap-verbose` is a wrapper-only flag, so `wrap_detail` records on stderr confirm the call went through `claude-wrap` rather than passing straight to the real binary.
+
 ## Output formats
 
 - `text` (default): writes only the final answer to stdout.
