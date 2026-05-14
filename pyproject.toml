@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claude-wrap"
+version = "0.1.0"
+description = "A TUI-backed claude -p compatible wrapper."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+claude-wrap = "claude_wrap.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["claude_wrap*"]
