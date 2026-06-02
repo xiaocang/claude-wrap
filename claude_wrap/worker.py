@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import pty
+import select
 import selectors
 import shutil
 import signal
@@ -370,10 +371,29 @@ class ClaudeTuiWorker:
         return "\n".join(lines)
 
     def _paste(self, text: str) -> None:
+        payload = "\x1b[200~" + text.replace("\r", "") + "\x1b[201~" + "\r"
+        self._write_master(payload.encode("utf-8"))
+
+    def _write_master(self, data: bytes) -> None:
+        # The master fd is non-blocking (see _spawn_claude), so a single
+        # os.write only accepts what fits in the tty buffer and returns a
+        # partial count. A large bracketed paste written in one unchecked
+        # os.write loses its tail — including the \x1b[201~ terminator and the
+        # submit \r — leaving the TUI stuck in open paste mode so the prompt is
+        # never submitted. Drain the whole payload, waiting for writability on
+        # EAGAIN.
         if self.master_fd is None:
             raise RuntimeError("PTY has not started")
-        payload = "\x1b[200~" + text.replace("\r", "") + "\x1b[201~" + "\r"
-        os.write(self.master_fd, payload.encode("utf-8"))
+        view = memoryview(data)
+        offset = 0
+        deadline = time.monotonic() + 10.0
+        while offset < len(view):
+            try:
+                offset += os.write(self.master_fd, view[offset:])
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("timed out writing to PTY master")
+                select.select([], [self.master_fd], [], 0.1)
 
     def _wait_for_submit_ack(self) -> bool:
         budget = self.config.submit_timeout_s
@@ -424,7 +444,7 @@ class ClaudeTuiWorker:
     def _nudge_submit(self) -> None:
         if self.master_fd is None:
             return
-        os.write(self.master_fd, b"\r")
+        self._write_master(b"\r")
         self._emit_detail("submit_nudge")
 
     def _wait_for_completion(self, started_at: float) -> bool:
