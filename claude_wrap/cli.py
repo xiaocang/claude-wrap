@@ -65,6 +65,10 @@ def _run(invocation: ParsedInvocation) -> int:
         forward_args=invocation.forward_args,
         user_settings=invocation.user_settings,
         timeout_s=float(os.environ.get("CLAUDE_WRAP_TIMEOUT", "600")),
+        submit_timeout_s=float(os.environ.get("CLAUDE_WRAP_SUBMIT_TIMEOUT", "10")),
+        first_token_timeout_s=float(
+            os.environ.get("CLAUDE_WRAP_FIRST_TOKEN_TIMEOUT", "60")
+        ),
         include_hook_events=invocation.include_hook_events,
         include_partial_messages=invocation.include_partial_messages,
         json_schema=invocation.json_schema,

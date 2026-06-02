@@ -33,6 +33,8 @@ EventCallback = Callable[[dict[str, Any]], None]
 
 READONLY_TOOLS = frozenset({"Read", "Grep", "Glob", "LS"})
 
+SUBMIT_NUDGE_INTERVAL_S = 2.0
+
 
 @dataclass
 class RunConfig:
@@ -41,6 +43,8 @@ class RunConfig:
     forward_args: list[str] = field(default_factory=list)
     user_settings: list[str] = field(default_factory=list)
     timeout_s: float = 600.0
+    submit_timeout_s: float = 10.0
+    first_token_timeout_s: float = 60.0
     include_hook_events: bool = False
     include_partial_messages: bool = False
     json_schema: str | None = None
@@ -66,6 +70,7 @@ class ClaudeTuiWorker:
         self._stop_seen = threading.Event()
         self._session_seen = threading.Event()
         self._prompt_seen = threading.Event()
+        self._first_progress_seen = threading.Event()
         self._exit_seen = threading.Event()
         self._server_thread: threading.Thread | None = None
         self._reader_thread: threading.Thread | None = None
@@ -76,6 +81,9 @@ class ClaudeTuiWorker:
         self._streaming_allowed = False
         self._final_message: str | None = None
         self._transcript_path: str | None = None
+        self._prompt_submitted_at: float | None = None
+        self._completion_timeout_subtype = "timeout"
+        self._completion_timeout_message = "Claude TUI request timed out"
 
     def run(self, prompt: str) -> dict[str, Any]:
         started_at = time.monotonic()
@@ -86,6 +94,7 @@ class ClaudeTuiWorker:
                 claude_bin=self.config.claude_bin,
                 forward_args=self.config.forward_args,
                 timeout_s=self.config.timeout_s,
+                first_token_timeout_s=self.config.first_token_timeout_s,
             )
             self._write_settings()
             self._emit_detail(
@@ -118,11 +127,15 @@ class ClaudeTuiWorker:
                 framed_prompt_chars=len(framed_prompt),
             )
             self._paste(framed_prompt)
-            self._prompt_seen.wait(timeout=10.0)
+            if not self._wait_for_submit_ack():
+                raise TimeoutError(self._completion_timeout_message)
 
             if not self._wait_for_completion(started_at):
-                self._emit_error("timeout", "Claude TUI request timed out")
-                raise TimeoutError("Claude TUI request timed out")
+                self._emit_error(
+                    self._completion_timeout_subtype,
+                    self._completion_timeout_message,
+                )
+                raise TimeoutError(self._completion_timeout_message)
 
             result, source = self._final_result()
             event = {
@@ -362,16 +375,86 @@ class ClaudeTuiWorker:
         payload = "\x1b[200~" + text.replace("\r", "") + "\x1b[201~" + "\r"
         os.write(self.master_fd, payload.encode("utf-8"))
 
+    def _wait_for_submit_ack(self) -> bool:
+        budget = self.config.submit_timeout_s
+        if budget <= 0:
+            return True
+        try:
+            interval = float(
+                os.environ.get(
+                    "CLAUDE_WRAP_SUBMIT_NUDGE_INTERVAL", SUBMIT_NUDGE_INTERVAL_S
+                )
+            )
+        except ValueError:
+            interval = SUBMIT_NUDGE_INTERVAL_S
+
+        deadline = time.monotonic() + budget
+        next_nudge = time.monotonic() + interval
+        while True:
+            if self._prompt_seen.is_set():
+                return True
+            if self._exit_seen.is_set():
+                # Child died before acknowledging the prompt; let the completion
+                # path surface process_exit instead of a misleading submit_timeout.
+                return True
+            now = time.monotonic()
+            if (
+                interval > 0
+                and now >= next_nudge
+                and not self._prompt_seen.is_set()
+                and self.master_fd is not None
+                and not self._exit_seen.is_set()
+            ):
+                self._nudge_submit()
+                next_nudge = now + interval
+            if now >= deadline:
+                self._completion_timeout_subtype = "submit_timeout"
+                self._completion_timeout_message = (
+                    "Claude TUI did not acknowledge the prompt "
+                    "(no UserPromptSubmit hook) within "
+                    f"{budget:g}s after paste; the prompt may not have been submitted"
+                )
+                self._emit_error(
+                    self._completion_timeout_subtype,
+                    self._completion_timeout_message,
+                )
+                return False
+            time.sleep(0.05)
+
+    def _nudge_submit(self) -> None:
+        if self.master_fd is None:
+            return
+        os.write(self.master_fd, b"\r")
+        self._emit_detail("submit_nudge")
+
     def _wait_for_completion(self, started_at: float) -> bool:
         while True:
+            now = time.monotonic()
             if self._stop_seen.is_set():
                 time.sleep(0.5)
                 return True
             if self._exit_seen.is_set():
                 return bool(self._final_message or self._screen_text)
-            if time.monotonic() - started_at > self.config.timeout_s:
+            if self._first_token_timed_out(now):
+                self._completion_timeout_subtype = "first_token_timeout"
+                self._completion_timeout_message = (
+                    "Claude TUI request produced no assistant output or tool events "
+                    f"within {self.config.first_token_timeout_s:g}s after prompt submit"
+                )
+                return False
+            if now - started_at > self.config.timeout_s:
+                self._completion_timeout_subtype = "timeout"
+                self._completion_timeout_message = "Claude TUI request timed out"
                 return False
             time.sleep(0.05)
+
+    def _first_token_timed_out(self, now: float) -> bool:
+        timeout = self.config.first_token_timeout_s
+        if timeout <= 0 or self._first_progress_seen.is_set():
+            return False
+        if self._prompt_submitted_at is None:
+            return False
+        return now - self._prompt_submitted_at > timeout
 
     def _final_result(self) -> tuple[str, str]:
         candidates = [
@@ -444,6 +527,7 @@ class ClaudeTuiWorker:
             )
         elif kind == "user-prompt-submit":
             self._prompt_seen.set()
+            self._prompt_submitted_at = time.monotonic()
             self._screen_text = ""
             self._last_delta_text = ""
             self._streaming_allowed = True
@@ -464,6 +548,7 @@ class ClaudeTuiWorker:
                 }
             )
         elif kind == "permission-request":
+            self._first_progress_seen.set()
             self._emit(
                 {
                     "type": "permission_request",
@@ -474,6 +559,7 @@ class ClaudeTuiWorker:
             )
             return self._decide_permission(hook)
         elif kind == "pre-tool-use":
+            self._first_progress_seen.set()
             self._emit(
                 {
                     "type": "tool_use",
@@ -483,6 +569,7 @@ class ClaudeTuiWorker:
                 }
             )
         elif kind == "post-tool-use":
+            self._first_progress_seen.set()
             self._emit(
                 {
                     "type": "tool_result",
@@ -492,6 +579,7 @@ class ClaudeTuiWorker:
                 }
             )
         elif kind == "stop":
+            self._first_progress_seen.set()
             self._final_message = hook.get("last_assistant_message")
             self._transcript_path = hook.get("transcript_path") or self._transcript_path
             self._stop_seen.set()
@@ -551,6 +639,7 @@ class ClaudeTuiWorker:
         partial, _complete = extract_marked(self._screen_text, self.request_id)
         if partial is None:
             return
+        self._first_progress_seen.set()
         current = clean_result(partial)
         if current.startswith(self._last_delta_text):
             delta = current[len(self._last_delta_text) :]

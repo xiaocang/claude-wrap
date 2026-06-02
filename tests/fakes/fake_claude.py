@@ -42,6 +42,16 @@ def main() -> int:
     sys.stdout.flush()
 
     prompt = read_paste()
+
+    if os.environ.get("FAKE_CLAUDE_NEVER_SUBMIT") == "1":
+        while True:
+            time.sleep(1)
+
+    if os.environ.get("FAKE_CLAUDE_REQUIRE_NUDGE") == "1":
+        if not wait_for_enter(timeout=8):
+            print("nudge enter not received", file=sys.stderr)
+            return 5
+
     run_hooks(
         settings,
         "UserPromptSubmit",
@@ -51,6 +61,10 @@ def main() -> int:
             "prompt": prompt,
         },
     )
+
+    if os.environ.get("FAKE_CLAUDE_STALL_AFTER_PROMPT") == "1":
+        while True:
+            time.sleep(1)
 
     request_id = extract_request_id(prompt)
     if not request_id:
@@ -192,6 +206,20 @@ def read_paste() -> str:
     raw = b"".join(chunks).decode("utf-8", errors="replace")
     body = raw.split("\x1b[200~", 1)[-1].split("\x1b[201~", 1)[0]
     return body.replace("\r", "").strip("\n")
+
+
+def wait_for_enter(timeout: float = 8) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([sys.stdin], [], [], 0.1)
+        if not ready:
+            continue
+        chunk = os.read(sys.stdin.fileno(), 4096)
+        if not chunk:
+            return False
+        if b"\r" in chunk or b"\n" in chunk:
+            return True
+    return False
 
 
 def extract_request_id(prompt: str) -> str | None:

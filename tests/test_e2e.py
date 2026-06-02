@@ -14,12 +14,19 @@ PASSTHROUGH_CLAUDE = ROOT / "tests" / "fakes" / "passthrough_claude.py"
 
 
 class E2ETests(unittest.TestCase):
-    def run_cli(self, args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    def run_cli(
+        self,
+        args: list[str],
+        stdin: str | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["CLAUDE_WRAP_REAL_CLAUDE_BIN"] = str(FAKE_CLAUDE)
         env["CLAUDE_WRAP_TIMEOUT"] = "10"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
             [sys.executable, "-m", "claude_wrap.cli", *args],
             input=stdin,
@@ -76,7 +83,11 @@ class E2ETests(unittest.TestCase):
         )
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+        events = [
+            json.loads(line)
+            for line in completed.stdout.splitlines()
+            if line.strip()
+        ]
         event_types = [event["type"] for event in events]
 
         self.assertIn("user_message", event_types)
@@ -99,6 +110,58 @@ class E2ETests(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout, "Fake answer for: stdin task\n")
+
+    def test_first_token_timeout_stops_silent_request_after_prompt_submit(self) -> None:
+        completed = self.run_cli(
+            ["-p", "--output-format", "stream-json", "silent task"],
+            extra_env={
+                "CLAUDE_WRAP_FIRST_TOKEN_TIMEOUT": "0.2",
+                "FAKE_CLAUDE_STALL_AFTER_PROMPT": "1",
+            },
+        )
+
+        self.assertEqual(completed.returncode, 1)
+        events = [
+            json.loads(line)
+            for line in completed.stdout.splitlines()
+            if line.strip()
+        ]
+        error = next(event for event in events if event["type"] == "error")
+        self.assertEqual(error["subtype"], "first_token_timeout")
+        self.assertIn("no assistant output or tool events", error["error"])
+        self.assertIn("no assistant output or tool events", completed.stderr)
+
+    def test_submit_timeout_stops_request_when_prompt_never_acknowledged(self) -> None:
+        completed = self.run_cli(
+            ["-p", "--output-format", "stream-json", "unsubmitted task"],
+            extra_env={
+                "CLAUDE_WRAP_SUBMIT_TIMEOUT": "0.2",
+                "FAKE_CLAUDE_NEVER_SUBMIT": "1",
+            },
+        )
+
+        self.assertEqual(completed.returncode, 1)
+        events = [
+            json.loads(line)
+            for line in completed.stdout.splitlines()
+            if line.strip()
+        ]
+        error = next(event for event in events if event["type"] == "error")
+        self.assertEqual(error["subtype"], "submit_timeout")
+        self.assertIn("did not acknowledge the prompt", error["error"])
+        self.assertIn("did not acknowledge the prompt", completed.stderr)
+
+    def test_submit_nudge_recovers_when_first_cr_swallowed(self) -> None:
+        completed = self.run_cli(
+            ["-p", "nudge task"],
+            extra_env={
+                "FAKE_CLAUDE_REQUIRE_NUDGE": "1",
+                "CLAUDE_WRAP_SUBMIT_NUDGE_INTERVAL": "0.2",
+            },
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, "Fake answer for: nudge task\n")
 
     def test_wrap_verbose_writes_wrapper_details_to_stderr(self) -> None:
         completed = self.run_cli(["-p", "--wrap-verbose", "verbose task"])
