@@ -34,7 +34,10 @@ EventCallback = Callable[[dict[str, Any]], None]
 
 READONLY_TOOLS = frozenset({"Read", "Grep", "Glob", "LS"})
 
+SESSION_START_TIMEOUT_S = 3.0
 SUBMIT_NUDGE_INTERVAL_S = 2.0
+TUI_READY_IDLE_S = 0.35
+TUI_READY_TIMEOUT_S = 30.0
 
 
 @dataclass
@@ -83,6 +86,7 @@ class ClaudeTuiWorker:
         self._final_message: str | None = None
         self._transcript_path: str | None = None
         self._prompt_submitted_at: float | None = None
+        self._last_pty_activity_at = time.monotonic()
         self._completion_timeout_subtype = "timeout"
         self._completion_timeout_message = "Claude TUI request timed out"
 
@@ -120,7 +124,7 @@ class ClaudeTuiWorker:
                     "engine": "tui",
                 }
             )
-            self._session_seen.wait(timeout=3.0)
+            self._wait_for_tui_ready()
             framed_prompt = self._frame_prompt(prompt)
             self._emit_detail(
                 "prompt",
@@ -395,6 +399,52 @@ class ClaudeTuiWorker:
                     raise TimeoutError("timed out writing to PTY master")
                 select.select([], [self.master_fd], [], 0.1)
 
+    def _wait_for_tui_ready(self) -> None:
+        session_seen = self._session_seen.wait(timeout=SESSION_START_TIMEOUT_S)
+        if not session_seen:
+            self._emit_detail(
+                "tui_ready_wait",
+                session_seen=False,
+                elapsed_ms=int(SESSION_START_TIMEOUT_S * 1000),
+            )
+            return
+
+        idle_s = _env_float("CLAUDE_WRAP_TUI_READY_IDLE", TUI_READY_IDLE_S)
+        timeout_s = _env_float("CLAUDE_WRAP_TUI_READY_TIMEOUT", TUI_READY_TIMEOUT_S)
+        if idle_s <= 0 or timeout_s <= 0:
+            self._emit_detail(
+                "tui_ready_wait",
+                session_seen=True,
+                skipped=True,
+                idle_s=idle_s,
+                timeout_s=timeout_s,
+            )
+            return
+
+        started_at = time.monotonic()
+        deadline = started_at + timeout_s
+        min_ready_at = started_at + idle_s
+        timed_out = False
+
+        while True:
+            now = time.monotonic()
+            ready_at = max(min_ready_at, self._last_pty_activity_at + idle_s)
+            if now >= ready_at:
+                break
+            if now >= deadline:
+                timed_out = True
+                break
+            time.sleep(min(0.05, ready_at - now, deadline - now))
+
+        self._emit_detail(
+            "tui_ready_wait",
+            session_seen=True,
+            idle_s=idle_s,
+            timeout_s=timeout_s,
+            elapsed_ms=int((time.monotonic() - started_at) * 1000),
+            timed_out=timed_out,
+        )
+
     def _wait_for_submit_ack(self) -> bool:
         budget = self.config.submit_timeout_s
         if budget <= 0:
@@ -546,6 +596,17 @@ class ClaudeTuiWorker:
                 }
             )
         elif kind == "user-prompt-submit":
+            submitted_prompt = hook.get("prompt")
+            if (
+                isinstance(submitted_prompt, str)
+                and self.request_id not in submitted_prompt
+            ):
+                self._emit_detail(
+                    "prompt_submit_ignored",
+                    reason="request_marker_missing",
+                    prompt_chars=len(submitted_prompt),
+                )
+                return {}
             self._prompt_seen.set()
             self._prompt_submitted_at = time.monotonic()
             self._screen_text = ""
@@ -637,6 +698,7 @@ class ClaudeTuiWorker:
                 if not chunk:
                     self._exit_seen.set()
                     return
+                self._last_pty_activity_at = time.monotonic()
                 decoder_buffer += chunk
                 try:
                     text = decoder_buffer.decode("utf-8")
@@ -760,3 +822,10 @@ def _runtime_parent() -> str:
         if os.path.isdir(candidate) and os.access(candidate, os.W_OK):
             return candidate
     return tempfile.gettempdir()
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default

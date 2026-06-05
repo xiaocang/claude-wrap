@@ -38,6 +38,8 @@ def main() -> int:
         },
     )
 
+    simulate_resume_render()
+
     sys.stdout.write("Fake Claude ready\n")
     sys.stdout.flush()
 
@@ -206,6 +208,33 @@ def read_paste() -> str:
     raw = b"".join(chunks).decode("utf-8", errors="replace")
     body = raw.split("\x1b[200~", 1)[-1].split("\x1b[201~", 1)[0]
     return body.replace("\r", "").strip("\n")
+
+
+def simulate_resume_render() -> None:
+    delay = float(os.environ.get("FAKE_CLAUDE_RESUME_RENDER_DELAY", "0") or "0")
+    if delay <= 0:
+        return
+
+    deadline = time.monotonic() + delay
+    index = 0
+    while time.monotonic() < deadline:
+        sys.stdout.write(f"rendering resume transcript {index}\r")
+        sys.stdout.flush()
+        drain_stdin()
+        index += 1
+        time.sleep(0.02)
+
+    drain_stdin()
+
+
+def drain_stdin() -> None:
+    while True:
+        ready, _, _ = select.select([sys.stdin], [], [], 0)
+        if not ready:
+            return
+        chunk = os.read(sys.stdin.fileno(), 4096)
+        if not chunk:
+            return
 
 
 def wait_for_enter(timeout: float = 8) -> bool:

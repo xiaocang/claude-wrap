@@ -996,9 +996,13 @@ function writeEvent(event: any, outputFormat: "text" | "json" | "stream-json") {
 SessionStart hook 收到
 +
 屏幕出现输入区
++
+PTY 输出进入短暂静默窗口
 ```
 
 单靠屏幕 prompt 文案容易受版本影响。hook 收到说明 Claude Code session 已经启动并加载 settings。
+`resume` 场景下 hook 可能早于历史 transcript 渲染完成，所以 paste 前还要等 PTY quiet
+interval；否则输入框尚未挂好时的 bracketed paste 可能被 TUI 吞掉。
 
 ### Prompt submit 检测
 
@@ -1114,4 +1118,3 @@ idle_after_stop:
 [1]: https://code.claude.com/docs/en/hooks "Hooks reference - Claude Code Docs"
 [2]: https://code.claude.com/docs/zh-TW/cli-reference "CLI 參考 - Claude Code Docs"
 [3]: https://code.claude.com/docs/en/interactive-mode "Interactive mode - Claude Code Docs"
-

@@ -57,6 +57,8 @@ Environment:
 | `CLAUDE_WRAP_REAL_CLAUDE_BIN` | `claude` | Path to the real `claude` binary |
 | `CLAUDE_WRAP_CLAUDE_BIN` | _(unset)_ | Legacy alias for the above |
 | `CLAUDE_WRAP_TIMEOUT` | `600` | Per-request timeout in seconds |
+| `CLAUDE_WRAP_TUI_READY_IDLE` | `0.35` | Required PTY quiet interval after `SessionStart` before paste |
+| `CLAUDE_WRAP_TUI_READY_TIMEOUT` | `30` | Maximum time to wait for the TUI to settle after `SessionStart` |
 | `CLAUDE_WRAP_SUBMIT_TIMEOUT` | `10` | Timeout after paste with no `UserPromptSubmit` hook (prompt not acknowledged); set `0` to disable |
 | `CLAUDE_WRAP_FIRST_TOKEN_TIMEOUT` | `60` | Timeout after prompt submit with no assistant output or tool events; set `0` to disable |
 | `CLAUDE_WRAP_POLICY` | `allow_readonly` | `allow_all` / `allow_readonly` / `deny` |

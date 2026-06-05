@@ -163,6 +163,19 @@ class E2ETests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout, "Fake answer for: nudge task\n")
 
+    def test_waits_for_resume_render_to_settle_before_paste(self) -> None:
+        completed = self.run_cli(
+            ["-p", "resume race task"],
+            extra_env={
+                "CLAUDE_WRAP_TUI_READY_IDLE": "0.05",
+                "CLAUDE_WRAP_TUI_READY_TIMEOUT": "2",
+                "FAKE_CLAUDE_RESUME_RENDER_DELAY": "0.25",
+            },
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, "Fake answer for: resume race task\n")
+
     def test_wrap_verbose_writes_wrapper_details_to_stderr(self) -> None:
         completed = self.run_cli(["-p", "--wrap-verbose", "verbose task"])
 
